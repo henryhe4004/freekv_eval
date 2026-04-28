@@ -16,6 +16,7 @@
 #pragma once
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_fp16.h>
+#include <nvtx3/nvToolsExt.h>
 #include <torch/extension.h>
 
 #include <flashinfer/layout.cuh>
@@ -30,6 +31,11 @@
 #endif
 
 using namespace flashinfer;
+
+struct ScopedNvtxRange {
+  explicit ScopedNvtxRange(const char* name) { nvtxRangePushA(name); }
+  ~ScopedNvtxRange() { nvtxRangePop(); }
+};
 
 #ifdef FLASHINFER_ENABLE_BF16
 #define DISPATCH_PYTORCH_DTYPE_TO_CTYPE(pytorch_dtype, c_type, ...)                      \

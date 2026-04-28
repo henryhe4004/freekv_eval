@@ -237,6 +237,24 @@ void recall_cuda_cpy_cpuhnd_2buf_pool(
     uint64_t event_handle2,
 		const torch::Tensor &need_recall_corr   // [bsz, n_kv_heads]
 );
+
+void recall_cuda_cpy_cpuhnd_2buf_async(
+		const torch::Tensor &rids_gpu,
+		const torch::Tensor &eids_gpu,
+		const torch::Tensor &cpu_c2p,
+		const torch::Tensor &cpu_buffer_pinned, // [max_pages, n_kv_heads, 2, page_size, head_dim]
+		torch::Tensor kvc_buffer_gpu,						// [budget, 2, page_size, n_kv_heads, head_dim]
+		int64_t n_groups,
+		int64_t gs,
+		int64_t nw,
+		torch::Tensor recall_buf1,              // [budget, gs, 2, page_size, head_dim]
+		torch::Tensor recall_buf2,
+    uint64_t stream_handle1,
+    uint64_t stream_handle2,
+    uint64_t event_handle1,
+    uint64_t event_handle2,
+		const torch::Tensor &need_recall_corr   // [bsz, n_kv_heads]
+);
 void init_recall_thread_pool(int num_threads);
 void shutdown_recall_thread_pool();
 

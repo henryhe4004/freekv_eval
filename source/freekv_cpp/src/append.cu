@@ -57,29 +57,32 @@ void append_paged_kv_cache_prefill(
   torch::Tensor append_indptr = torch::arange(0, (batch_size + 1) * seq_len,
                                               seq_len, kv_indices.options());
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(k.scalar_type(), c_type, [&] {
-    return DISPATCH_kv_layout(kv_layout, KV_LAYOUT, [&] {
-      paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
-          num_kv_heads, page_size, head_dim, batch_size,
-          static_cast<c_type *>(kv_data.data_ptr()),
-          static_cast<int32_t *>(kv_indices.data_ptr()),
-          static_cast<int32_t *>(kv_indptr.data_ptr()),
-          static_cast<int32_t *>(kv_last_page_len.data_ptr()));
+  {
+    ScopedNvtxRange range("model.append_kv.prefill");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(k.scalar_type(), c_type, [&] {
+      return DISPATCH_kv_layout(kv_layout, KV_LAYOUT, [&] {
+        paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
+            num_kv_heads, page_size, head_dim, batch_size,
+            static_cast<c_type *>(kv_data.data_ptr()),
+            static_cast<int32_t *>(kv_indices.data_ptr()),
+            static_cast<int32_t *>(kv_indptr.data_ptr()),
+            static_cast<int32_t *>(kv_last_page_len.data_ptr()));
 
-      cudaError_t status =
-          AppendPagedKVCache<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t>(
-              paged_kv, static_cast<c_type *>(k.data_ptr()),
-              static_cast<c_type *>(v.data_ptr()),
-              static_cast<int32_t *>(append_indptr.data_ptr()),
-              curr_stream
-            );
+        cudaError_t status =
+            AppendPagedKVCache<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t>(
+                paged_kv, static_cast<c_type *>(k.data_ptr()),
+                static_cast<c_type *>(v.data_ptr()),
+                static_cast<int32_t *>(append_indptr.data_ptr()),
+                curr_stream
+              );
 
-      TORCH_CHECK(status == cudaSuccess,
-                  "append_paged_kv_cache_prefill failed with error code ",
-                  cudaGetErrorString(status));
-      return true;
+        TORCH_CHECK(status == cudaSuccess,
+                    "append_paged_kv_cache_prefill failed with error code ",
+                    cudaGetErrorString(status));
+        return true;
+      });
     });
-  });
+  }
 }
 
 void append_paged_kv_cache_decode(
@@ -131,25 +134,28 @@ void append_paged_kv_cache_decode(
   }
   cudaStream_t curr_stream = at::cuda::getCurrentCUDAStream();
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(k.scalar_type(), c_type, [&] {
-    return DISPATCH_kv_layout(kv_layout, KV_LAYOUT, [&] {
-      paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
-          num_kv_heads, page_size, head_dim, batch_size,
-          static_cast<c_type *>(kv_data.data_ptr()),
-          static_cast<int32_t *>(kv_indices.data_ptr()),
-          static_cast<int32_t *>(kv_indptr.data_ptr()),
-          static_cast<int32_t *>(kv_last_page_len.data_ptr()));
+  {
+    ScopedNvtxRange range("model.append_kv.decode");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(k.scalar_type(), c_type, [&] {
+      return DISPATCH_kv_layout(kv_layout, KV_LAYOUT, [&] {
+        paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
+            num_kv_heads, page_size, head_dim, batch_size,
+            static_cast<c_type *>(kv_data.data_ptr()),
+            static_cast<int32_t *>(kv_indices.data_ptr()),
+            static_cast<int32_t *>(kv_indptr.data_ptr()),
+            static_cast<int32_t *>(kv_last_page_len.data_ptr()));
 
-      cudaError_t status = AppendPagedKVCacheDecode(
-          paged_kv, static_cast<c_type *>(k.data_ptr()),
-          static_cast<c_type *>(v.data_ptr()),
-          curr_stream
-        );
+        cudaError_t status = AppendPagedKVCacheDecode(
+            paged_kv, static_cast<c_type *>(k.data_ptr()),
+            static_cast<c_type *>(v.data_ptr()),
+            curr_stream
+          );
 
-      TORCH_CHECK(status == cudaSuccess,
-                  "Append_kv_cache_decode failed with error code ",
-                  cudaGetErrorString(status));
-      return true;
+        TORCH_CHECK(status == cudaSuccess,
+                    "Append_kv_cache_decode failed with error code ",
+                    cudaGetErrorString(status));
+        return true;
+      });
     });
-  });
+  }
 }

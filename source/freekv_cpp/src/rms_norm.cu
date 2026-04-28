@@ -10,28 +10,31 @@ torch::Tensor rms_norm(torch::Tensor input,  // [bsz, len, hidden_dim]
 
   torch::Tensor output = torch::empty_like(input);
 
-  bool success =
-      DISPATCH_PYTORCH_DTYPE_TO_CTYPE(input.scalar_type(), c_type, [&] {
-        dim3 grid(m);
-        if (n % 8 == 0 && std::is_same<c_type, nv_half>::value) {
-          dim3 block(min(1024, (n / 8 + 31) / 32 * 32));
+  {
+    ScopedNvtxRange range("model.rms_norm");
+    bool success =
+        DISPATCH_PYTORCH_DTYPE_TO_CTYPE(input.scalar_type(), c_type, [&] {
+          dim3 grid(m);
+          if (n % 8 == 0 && std::is_same<c_type, nv_half>::value) {
+            dim3 block(min(1024, (n / 8 + 31) / 32 * 32));
 
-          cutlass::rmsnorm_twoPassAlgo_e8<<<grid, block, 0, curr_stream>>>(
-              (float4 *)output.data_ptr(), (const float4 *)input.data_ptr(),
-              (const float4 *)weight.data_ptr(), m, n, epsilon);
-        } else {
-          dim3 block(min(1024, ((n + 31) / 32 + 31) / 32 * 32));
+            cutlass::rmsnorm_twoPassAlgo_e8<<<grid, block, 0, curr_stream>>>(
+                (float4 *)output.data_ptr(), (const float4 *)input.data_ptr(),
+                (const float4 *)weight.data_ptr(), m, n, epsilon);
+          } else {
+            dim3 block(min(1024, ((n + 31) / 32 + 31) / 32 * 32));
 
-          cutlass::rmsnorm_twoPassAlgo_e1<<<grid, block, 0, curr_stream>>>(
-              (c_type *)output.data_ptr(), (c_type *)input.data_ptr(),
-              (c_type *)weight.data_ptr(), m, n, epsilon);
-        }
+            cutlass::rmsnorm_twoPassAlgo_e1<<<grid, block, 0, curr_stream>>>(
+                (c_type *)output.data_ptr(), (c_type *)input.data_ptr(),
+                (c_type *)weight.data_ptr(), m, n, epsilon);
+          }
 
-        auto status = cudaGetLastError();
-        TORCH_CHECK(status == cudaSuccess, "rms_norm failed with error code ",
-                    cudaGetErrorString(status));
-        return true;
-      });
+          auto status = cudaGetLastError();
+          TORCH_CHECK(status == cudaSuccess, "rms_norm failed with error code ",
+                      cudaGetErrorString(status));
+          return true;
+        });
+  }
 
   return output;
 }

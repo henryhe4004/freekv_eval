@@ -51,19 +51,22 @@ void select_topk(torch::Tensor scores,     // [bsz, len]
 
   cudaStream_t curr_stream = at::cuda::getCurrentCUDAStream();
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(scores.scalar_type(), c_type, [&] {
-    SelectTopk<c_type, int32_t>(static_cast<c_type *>(scores.data_ptr()),
-                                static_cast<c_type *>(out_data.data_ptr()),
-                                static_cast<int32_t *>(out_inds.data_ptr()),
-                                static_cast<c_type *>(new_in.data_ptr()),
-                                static_cast<int32_t *>(incache.data_ptr()),
-                                static_cast<int32_t *>(pos_ids.data_ptr()),
-                                static_cast<int32_t *>(recall_ids.data_ptr()),
-                                static_cast<char *>(buf.data_ptr()), batch_size,
-                                len, cap, topk, n_sink_pages, n_win_pages,
-                                /*select_min=*/false, curr_stream);
-    return true;
-  });
+  {
+    ScopedNvtxRange range("decode.topk.launch");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(scores.scalar_type(), c_type, [&] {
+      SelectTopk<c_type, int32_t>(static_cast<c_type *>(scores.data_ptr()),
+                                  static_cast<c_type *>(out_data.data_ptr()),
+                                  static_cast<int32_t *>(out_inds.data_ptr()),
+                                  static_cast<c_type *>(new_in.data_ptr()),
+                                  static_cast<int32_t *>(incache.data_ptr()),
+                                  static_cast<int32_t *>(pos_ids.data_ptr()),
+                                  static_cast<int32_t *>(recall_ids.data_ptr()),
+                                  static_cast<char *>(buf.data_ptr()), batch_size,
+                                  len, cap, topk, n_sink_pages, n_win_pages,
+                                  /*select_min=*/false, curr_stream);
+      return true;
+    });
+  }
 }
 
 void prefill_select_topk(torch::Tensor scores,   // [bsz, len]
@@ -107,16 +110,19 @@ void prefill_select_topk(torch::Tensor scores,   // [bsz, len]
 
   cudaStream_t curr_stream = at::cuda::getCurrentCUDAStream();
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(scores.scalar_type(), c_type, [&] {
-    PrefillSelectTopk<c_type, int32_t>(
-        static_cast<c_type *>(scores.data_ptr()),
-        static_cast<c_type *>(out_data.data_ptr()),
-        static_cast<int32_t *>(out_inds.data_ptr()),
-        static_cast<int32_t *>(incache.data_ptr()),
-        static_cast<int32_t *>(incache1.data_ptr()),
-        static_cast<int32_t *>(pos_ids.data_ptr()),
-        static_cast<char *>(buf.data_ptr()), batch_size, len, cap, topk,
-        n_sink_pages, n_win_pages, /*select_min=*/false, curr_stream);
-    return true;
-  });
+  {
+    ScopedNvtxRange range("prefill.topk.launch");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(scores.scalar_type(), c_type, [&] {
+      PrefillSelectTopk<c_type, int32_t>(
+          static_cast<c_type *>(scores.data_ptr()),
+          static_cast<c_type *>(out_data.data_ptr()),
+          static_cast<int32_t *>(out_inds.data_ptr()),
+          static_cast<int32_t *>(incache.data_ptr()),
+          static_cast<int32_t *>(incache1.data_ptr()),
+          static_cast<int32_t *>(pos_ids.data_ptr()),
+          static_cast<char *>(buf.data_ptr()), batch_size, len, cap, topk,
+          n_sink_pages, n_win_pages, /*select_min=*/false, curr_stream);
+      return true;
+    });
+  }
 }

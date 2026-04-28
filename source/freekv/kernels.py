@@ -1,6 +1,29 @@
+import ctypes
+import os
 import torch
 import math
 from typing import Optional, Union
+
+
+def _preload_torch_cuda_libs():
+    torch_dir = os.path.dirname(torch.__file__)
+    candidates = [
+        os.path.normpath(
+            os.path.join(torch_dir, "..", "nvidia", "cuda_runtime", "lib", "libcudart.so.12")
+        ),
+        os.path.normpath(
+            os.path.join(torch_dir, "..", "nvidia", "cublas", "lib", "libcublas.so.12")
+        ),
+        os.path.normpath(
+            os.path.join(torch_dir, "..", "nvidia", "cublas", "lib", "libcublasLt.so.12")
+        ),
+    ]
+    for lib_path in candidates:
+        if os.path.exists(lib_path):
+            ctypes.CDLL(lib_path, mode=ctypes.RTLD_GLOBAL)
+
+
+_preload_torch_cuda_libs()
 
 import freekv_cpp as _cpp
 
@@ -418,6 +441,28 @@ def recall_cuda_cpy_cpuhnd_2buf_pool(
     _cpp.recall_cuda_cpy_cpuhnd_2buf_pool(
         rids_gpu, eids_gpu, cpu_c2p, cpu_buffer_pinned, 
         kvc_buffer_gpu, n_groups, gs, nw, recall_buf1, recall_buf2, 
+        stream1, stream2, event1, event2, need_recall_corr)
+
+def recall_cuda_cpy_cpuhnd_2buf_async(
+    rids_gpu,
+    eids_gpu,
+    cpu_c2p,
+    cpu_buffer_pinned, 
+    kvc_buffer_gpu,
+    n_groups,
+    gs,
+    nw,
+    recall_buf1,
+    recall_buf2,
+    stream1,
+    stream2,
+    event1,
+    event2,
+    need_recall_corr,
+):
+    _cpp.recall_cuda_cpy_cpuhnd_2buf_async(
+        rids_gpu, eids_gpu, cpu_c2p, cpu_buffer_pinned,
+        kvc_buffer_gpu, n_groups, gs, nw, recall_buf1, recall_buf2,
         stream1, stream2, event1, event2, need_recall_corr)
 
 def estimate_select_recall_pool(

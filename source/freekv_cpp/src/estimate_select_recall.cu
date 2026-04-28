@@ -106,44 +106,53 @@ void estimate_select_recall_core(
   torch::Tensor o =
     torch::empty({batch_size, num_qo_heads, dg_seq_len}, q.options());
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
-    return DISPATCH_kv_layout(QKVLayout::kNHD, KV_LAYOUT, [&] {
-      paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
-          num_kv_heads, page_size, head_dim, batch_size,
-          static_cast<c_type *>(dg_data.data_ptr()),
-          static_cast<int32_t *>(dg_indices.data_ptr()),
-          static_cast<int32_t *>(dg_indptr.data_ptr()),
-          static_cast<int32_t *>(dg_last_page_len.data_ptr()));
-      cudaError_t status =
-          EstimateScores<PageStorage::kIndices, KV_LAYOUT, c_type, c_type,
-                         int32_t>(static_cast<c_type *>(q.data_ptr()), paged_kv,
-                                  static_cast<c_type *>(o.data_ptr()),
-                                  num_qo_heads, PosEncodingMode::kNone, curr_stream);
-      TORCH_CHECK(status == cudaSuccess,
-                  "estimate_scores failed with error code ",
-                  cudaGetErrorString(status));
-      return true;
+  {
+    ScopedNvtxRange range("decode.compute.score.launch");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
+      return DISPATCH_kv_layout(QKVLayout::kNHD, KV_LAYOUT, [&] {
+        paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
+            num_kv_heads, page_size, head_dim, batch_size,
+            static_cast<c_type *>(dg_data.data_ptr()),
+            static_cast<int32_t *>(dg_indices.data_ptr()),
+            static_cast<int32_t *>(dg_indptr.data_ptr()),
+            static_cast<int32_t *>(dg_last_page_len.data_ptr()));
+        cudaError_t status =
+            EstimateScores<PageStorage::kIndices, KV_LAYOUT, c_type, c_type,
+                           int32_t>(static_cast<c_type *>(q.data_ptr()), paged_kv,
+                                    static_cast<c_type *>(o.data_ptr()),
+                                    num_qo_heads, PosEncodingMode::kNone, curr_stream);
+        TORCH_CHECK(status == cudaSuccess,
+                    "estimate_scores failed with error code ",
+                    cudaGetErrorString(status));
+        return true;
+      });
     });
-  });
+  }
 
-  torch::Tensor scores = 
-    o.reshape({batch_size, n_groups, num_qo_heads / n_groups, dg_seq_len}).mean(2);
-  scores = scores.reshape({sel_bsz, -1});
+  torch::Tensor scores;
+  {
+    ScopedNvtxRange range("decode.compute.score.group_reduce");
+    scores = o.reshape({batch_size, n_groups, num_qo_heads / n_groups, dg_seq_len}).mean(2);
+    scores = scores.reshape({sel_bsz, -1});
+  }
   CHECK_INPUT(scores);
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(scores.scalar_type(), c_type, [&] {
-    SelectTopk<c_type, int32_t>(static_cast<c_type *>(scores.data_ptr()),
-                                static_cast<c_type *>(out_data.data_ptr()),
-                                static_cast<int32_t *>(eids.data_ptr()),
-                                static_cast<c_type *>(new_in.data_ptr()),
-                                static_cast<int32_t *>(incache.data_ptr()),
-                                static_cast<int32_t *>(pos_ids.data_ptr()),
-                                static_cast<int32_t *>(rids.data_ptr()),
-                                static_cast<char *>(buf.data_ptr()), sel_bsz,
-                                dg_seq_len, cap, topk, n_sink_pages, n_win_pages,
-                                /*select_min=*/false, curr_stream);
-    return true;
-  });
+  {
+    ScopedNvtxRange range("decode.topk.launch");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(scores.scalar_type(), c_type, [&] {
+      SelectTopk<c_type, int32_t>(static_cast<c_type *>(scores.data_ptr()),
+                                  static_cast<c_type *>(out_data.data_ptr()),
+                                  static_cast<int32_t *>(eids.data_ptr()),
+                                  static_cast<c_type *>(new_in.data_ptr()),
+                                  static_cast<int32_t *>(incache.data_ptr()),
+                                  static_cast<int32_t *>(pos_ids.data_ptr()),
+                                  static_cast<int32_t *>(rids.data_ptr()),
+                                  static_cast<char *>(buf.data_ptr()), sel_bsz,
+                                  dg_seq_len, cap, topk, n_sink_pages, n_win_pages,
+                                  /*select_min=*/false, curr_stream);
+      return true;
+    });
+  }
 
   rids = rids.reshape({batch_size, n_groups, -1});
   eids = eids.reshape({batch_size, n_groups, -1});

@@ -1,4 +1,5 @@
 import os, argparse
+import importlib.util
 import numpy as np
 from pathlib import Path
 from transformers import AutoTokenizer, AutoModelForCausalLM, GenerationConfig
@@ -206,14 +207,19 @@ def load_model_and_tokenizer(path, args):
     tokenizer = AutoTokenizer.from_pretrained(
         path, trust_remote_code=True, use_fast=False if not "Skywork-OR1" in path else True
     )
-    model = AutoModelForCausalLM.from_pretrained(
-        path,
-        # trust_remote_code=True,
-        torch_dtype=torch.bfloat16 if not args.kv8 else torch.float16,
-        low_cpu_mem_usage=True,
-        attn_implementation="eager",
-        device_map = "auto",
-    )
+    dtype = torch.bfloat16 if not args.kv8 else torch.float16
+    model_kwargs = {
+        "dtype": dtype,
+        "attn_implementation": "eager",
+    }
+    if importlib.util.find_spec("accelerate") is not None:
+        model_kwargs["low_cpu_mem_usage"] = True
+        model_kwargs["device_map"] = "auto"
+        model = AutoModelForCausalLM.from_pretrained(path, **model_kwargs)
+    else:
+        model = AutoModelForCausalLM.from_pretrained(path, **model_kwargs)
+        target_device = "npu" if use_npu else "cuda"
+        model = model.to(target_device)
 
     generation_config = GenerationConfig.from_pretrained(path)
     eos_token_ids = generation_config.eos_token_id

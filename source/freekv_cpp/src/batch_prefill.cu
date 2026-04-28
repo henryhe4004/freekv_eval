@@ -24,20 +24,24 @@ void BatchPrefillWithPagedKVCachePyTorchWrapper::BeginForward(
   cudaStream_t torch_current_stream = c10::cuda::getCurrentCUDAStream();
   handler_->SetCUDAStream(torch_current_stream);
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(empty_q_data.scalar_type(), q_type, [&] {
-    cudaError_t status = handler_->BeginForward<q_type, int32_t>(
-        static_cast<void*>(workspace_buffer.data_ptr()), workspace_size_in_bytes,
-        static_cast<int32_t*>(qo_indptr.data_ptr()),
-        static_cast<int32_t*>(paged_kv_indptr.data_ptr()),
-        static_cast<int32_t*>(paged_kv_last_page_len.data_ptr()), batch_size, num_qo_heads,
-        num_kv_heads, head_dim, page_size);
-    TORCH_CHECK(status == cudaSuccess, "BatchPrefillWithPagedKVCache failed with error ",
-                cudaGetErrorString(status));
-    return true;
-  });
+  {
+    ScopedNvtxRange range("prefill.setup.begin_forward");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(empty_q_data.scalar_type(), q_type, [&] {
+      cudaError_t status = handler_->BeginForward<q_type, int32_t>(
+          static_cast<void*>(workspace_buffer.data_ptr()), workspace_size_in_bytes,
+          static_cast<int32_t*>(qo_indptr.data_ptr()),
+          static_cast<int32_t*>(paged_kv_indptr.data_ptr()),
+          static_cast<int32_t*>(paged_kv_last_page_len.data_ptr()), batch_size, num_qo_heads,
+          num_kv_heads, head_dim, page_size);
+      TORCH_CHECK(status == cudaSuccess, "BatchPrefillWithPagedKVCache failed with error ",
+                  cudaGetErrorString(status));
+      return true;
+    });
+  }
 }
 
 void BatchPrefillWithPagedKVCachePyTorchWrapper::EndForward() {
+  ScopedNvtxRange range("prefill.setup.end_forward");
   handler_->EndForward();
 }
 
@@ -76,6 +80,9 @@ cudaError_t BatchPrefillWithPagedKVCacheWrapperDispatched(
                "BatchPrefillWithPagedKVCacheWrapper()";
     throw std::runtime_error(err_msg.str());
   }
+
+  const bool has_merge = (tmp_v != nullptr && tmp_s != nullptr && merge_indptr != nullptr);
+  ScopedNvtxRange range(has_merge ? "prefill.merge.launch" : "prefill.attention.launch");
 
   DISPATCH_NUM_FRAGS_X(num_frags_x, NUM_FRAGS_X, {
     return BatchPrefillWithPagedKVCacheDispatched<
@@ -142,44 +149,47 @@ std::vector<torch::Tensor> BatchPrefillWithPagedKVCachePyTorchWrapper::Forward(
   const LogitsPostHook logits_post_hook =
       logits_cap ? LogitsPostHook::kCap30 : LogitsPostHook::kNone;
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
-    return DISPATCH_logits_post_hook(logits_post_hook, LOGITS_POST_HOOK, [&] {
-      return DISPATCH_kv_layout(kv_layout_, KV_LAYOUT, [&] {
-        paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
-            num_kv_heads, page_size, head_dim, batch_size,
-            static_cast<c_type*>(paged_kv_data.data_ptr()),
-            static_cast<int32_t*>(paged_kv_indices.data_ptr()),
-            static_cast<int32_t*>(paged_kv_indptr.data_ptr()),
-            static_cast<int32_t*>(paged_kv_last_page_len.data_ptr()));
-        return DISPATCH_head_dim(head_dim, HEAD_DIM, [&] {
-          return DISPATCH_mask_mode(mask_mode, MASK_MODE, [&] {
-            return DISPATCH_allow_fp16_qk_reduction(
-                allow_fp16_qk_reduction, ALLOW_FP16_QK_REDUCTION, [&] {
-                  return DISPATCH_pos_encoding_mode(
-                      PosEncodingMode(pos_encoding_mode), POS_ENCODING_MODE, [&] {
-                        cudaError_t status = BatchPrefillWithPagedKVCacheWrapperDispatched<
-                            PageStorage::kIndices, HEAD_DIM, LOGITS_POST_HOOK, KV_LAYOUT,
-                            POS_ENCODING_MODE, ALLOW_FP16_QK_REDUCTION, MASK_MODE, c_type, c_type,
-                            int32_t>(
-                            handler_.get(), static_cast<c_type*>(q.data_ptr()),
-                            static_cast<int32_t*>(qo_indptr.data_ptr()),
-                            /*q_offset=*/nullptr, paged_kv,
-                            /*custom_mask=*/nullptr,
-                            /*qk_indptr=*/nullptr, static_cast<c_type*>(o.data_ptr()),
-                            /*lse=*/return_lse ? static_cast<float*>(lse.data_ptr()) : nullptr,
-                            num_qo_heads, sm_scale, rope_scale, rope_theta,
-                            /*stream=*/torch_current_stream);
-                        TORCH_CHECK(status == cudaSuccess,
-                                    "BatchPrefillWithPagedKVCache failed with error code ",
-                                    cudaGetErrorString(status));
-                        return true;
-                      });
-                });
+  {
+    ScopedNvtxRange range("prefill.compute.launch");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
+      return DISPATCH_logits_post_hook(logits_post_hook, LOGITS_POST_HOOK, [&] {
+        return DISPATCH_kv_layout(kv_layout_, KV_LAYOUT, [&] {
+          paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
+              num_kv_heads, page_size, head_dim, batch_size,
+              static_cast<c_type*>(paged_kv_data.data_ptr()),
+              static_cast<int32_t*>(paged_kv_indices.data_ptr()),
+              static_cast<int32_t*>(paged_kv_indptr.data_ptr()),
+              static_cast<int32_t*>(paged_kv_last_page_len.data_ptr()));
+          return DISPATCH_head_dim(head_dim, HEAD_DIM, [&] {
+            return DISPATCH_mask_mode(mask_mode, MASK_MODE, [&] {
+              return DISPATCH_allow_fp16_qk_reduction(
+                  allow_fp16_qk_reduction, ALLOW_FP16_QK_REDUCTION, [&] {
+                    return DISPATCH_pos_encoding_mode(
+                        PosEncodingMode(pos_encoding_mode), POS_ENCODING_MODE, [&] {
+                          cudaError_t status = BatchPrefillWithPagedKVCacheWrapperDispatched<
+                              PageStorage::kIndices, HEAD_DIM, LOGITS_POST_HOOK, KV_LAYOUT,
+                              POS_ENCODING_MODE, ALLOW_FP16_QK_REDUCTION, MASK_MODE, c_type, c_type,
+                              int32_t>(
+                              handler_.get(), static_cast<c_type*>(q.data_ptr()),
+                              static_cast<int32_t*>(qo_indptr.data_ptr()),
+                              /*q_offset=*/nullptr, paged_kv,
+                              /*custom_mask=*/nullptr,
+                              /*qk_indptr=*/nullptr, static_cast<c_type*>(o.data_ptr()),
+                              /*lse=*/return_lse ? static_cast<float*>(lse.data_ptr()) : nullptr,
+                              num_qo_heads, sm_scale, rope_scale, rope_theta,
+                              /*stream=*/torch_current_stream);
+                          TORCH_CHECK(status == cudaSuccess,
+                                      "BatchPrefillWithPagedKVCache failed with error code ",
+                                      cudaGetErrorString(status));
+                          return true;
+                        });
+                  });
+            });
           });
         });
       });
     });
-  });
+  }
 
   if (return_lse) {
     return {o, lse};

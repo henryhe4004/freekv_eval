@@ -2,6 +2,7 @@ from setuptools import setup, find_packages
 from setuptools.command.build_ext import build_ext
 from setuptools.extension import Extension
 import os
+import shlex
 import subprocess
 import torch
 
@@ -25,6 +26,9 @@ class CMakeBuild(build_ext):
             "-DBUILD_SHARED_LIBS=ON",
             "-GNinja",
         ]
+        extra_cmake_args = os.environ.get("CMAKE_ARGS", "")
+        if extra_cmake_args:
+            cmake_args.extend(shlex.split(extra_cmake_args))
 
         build_temp = os.path.join(self.build_temp, ext.name)
         os.makedirs(build_temp, exist_ok=True)

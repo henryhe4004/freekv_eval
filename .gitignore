@@ -175,6 +175,10 @@ cscope*
 *.swp
 *.swo
 
+# FreeKV experiment logs
+logs-freekv*/
+throughput-logs-freekv*/
+
 # TVM generated code
 perf
 .bash_history
@@ -284,3 +288,12 @@ gallery/how_to/work_with_microtvm/micro_tvmc.py
 
 *.nsys-rep
 *.sqlite
+
+# FreeKV local outputs
+tmp_res/
+analyze_recall.py
+accuracy/tmp_eval/
+accuracy/tmp_eval2/
+accuracy/sweeps/
+accuracy/preds_shards/
+accuracy/preds_nway/

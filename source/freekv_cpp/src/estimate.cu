@@ -1,4 +1,5 @@
 #include <torch/extension.h>
+#include "pytorch_extension_utils.h"
 #include "estimate.cuh"
 
 torch::Tensor estimate_scores(torch::Tensor q, // [bsz, 1, num_heads, head_dim]
@@ -42,25 +43,28 @@ torch::Tensor estimate_scores(torch::Tensor q, // [bsz, 1, num_heads, head_dim]
   torch::Tensor o =
       torch::empty({batch_size, num_qo_heads, dg_seq_len}, q.options());
 
-  DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
-    return DISPATCH_kv_layout(kv_layout, KV_LAYOUT, [&] {
-      paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
-          num_kv_heads, page_size, head_dim, batch_size,
-          static_cast<c_type *>(dg_data.data_ptr()),
-          static_cast<int32_t *>(dg_indices.data_ptr()),
-          static_cast<int32_t *>(dg_indptr.data_ptr()),
-          static_cast<int32_t *>(dg_last_page_len.data_ptr()));
-      cudaError_t status =
-          EstimateScores<PageStorage::kIndices, KV_LAYOUT, c_type, c_type,
-                         int32_t>(static_cast<c_type *>(q.data_ptr()), paged_kv,
-                                  static_cast<c_type *>(o.data_ptr()),
-                                  num_qo_heads, PosEncodingMode::kNone, curr_stream);
-      TORCH_CHECK(status == cudaSuccess,
-                  "estimate_scores failed with error code ",
-                  cudaGetErrorString(status));
-      return true;
+  {
+    ScopedNvtxRange range("decode.compute.score.launch");
+    DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
+      return DISPATCH_kv_layout(kv_layout, KV_LAYOUT, [&] {
+        paged_kv_t<PageStorage::kIndices, KV_LAYOUT, c_type, int32_t> paged_kv(
+            num_kv_heads, page_size, head_dim, batch_size,
+            static_cast<c_type *>(dg_data.data_ptr()),
+            static_cast<int32_t *>(dg_indices.data_ptr()),
+            static_cast<int32_t *>(dg_indptr.data_ptr()),
+            static_cast<int32_t *>(dg_last_page_len.data_ptr()));
+        cudaError_t status =
+            EstimateScores<PageStorage::kIndices, KV_LAYOUT, c_type, c_type,
+                           int32_t>(static_cast<c_type *>(q.data_ptr()), paged_kv,
+                                    static_cast<c_type *>(o.data_ptr()),
+                                    num_qo_heads, PosEncodingMode::kNone, curr_stream);
+        TORCH_CHECK(status == cudaSuccess,
+                    "estimate_scores failed with error code ",
+                    cudaGetErrorString(status));
+        return true;
+      });
     });
-  });
+  }
 
   // if (n_groups == 1)
   //   return o.mean(1);

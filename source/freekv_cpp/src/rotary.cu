@@ -29,19 +29,22 @@ void qk_apply_rotary_in_place(
   torch::Tensor offsets =
       torch::full({(int)batch_size}, past_kv_len, indptr.options());
 
-  bool success = DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
-    cudaError_t status = BatchQKApplyRotaryInPlace<c_type, int32_t>(
-        static_cast<c_type *>(q.data_ptr()),
-        static_cast<c_type *>(k.data_ptr()),
-        static_cast<int32_t *>(indptr.data_ptr()),
-        static_cast<int32_t *>(offsets.data_ptr()), batch_size, num_qo_heads,
-        num_kv_heads, head_dim, rope_scale, rope_theta, curr_stream);
+  {
+    ScopedNvtxRange range("model.rope.qk");
+    bool success = DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
+      cudaError_t status = BatchQKApplyRotaryInPlace<c_type, int32_t>(
+          static_cast<c_type *>(q.data_ptr()),
+          static_cast<c_type *>(k.data_ptr()),
+          static_cast<int32_t *>(indptr.data_ptr()),
+          static_cast<int32_t *>(offsets.data_ptr()), batch_size, num_qo_heads,
+          num_kv_heads, head_dim, rope_scale, rope_theta, curr_stream);
 
-    TORCH_CHECK(status == cudaSuccess,
-                "qk_apply_rotary_in_place failed with error code ",
-                cudaGetErrorString(status));
-    return true;
-  });
+      TORCH_CHECK(status == cudaSuccess,
+                  "qk_apply_rotary_in_place failed with error code ",
+                  cudaGetErrorString(status));
+      return true;
+    });
+  }
 }
 
 template <uint32_t head_dim, uint32_t vec_size, uint32_t bdx, typename DType, typename IdType>
@@ -179,18 +182,21 @@ void qkq_apply_rotary_in_place(
   torch::Tensor offsets =
       torch::full({(int)batch_size}, past_kv_len, indptr.options());
 
-  bool success = DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
-    cudaError_t status = BatchQKQApplyRotaryInPlace<c_type, int32_t>(
-        static_cast<c_type *>(q.data_ptr()),
-        static_cast<c_type *>(k.data_ptr()),
-        static_cast<c_type *>(q1.data_ptr()),
-        static_cast<int32_t *>(indptr.data_ptr()),
-        static_cast<int32_t *>(offsets.data_ptr()), batch_size, num_qo_heads,
-        num_kv_heads, head_dim, rope_scale, rope_theta, curr_stream);
+  {
+    ScopedNvtxRange range("model.rope.qkq");
+    bool success = DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), c_type, [&] {
+      cudaError_t status = BatchQKQApplyRotaryInPlace<c_type, int32_t>(
+          static_cast<c_type *>(q.data_ptr()),
+          static_cast<c_type *>(k.data_ptr()),
+          static_cast<c_type *>(q1.data_ptr()),
+          static_cast<int32_t *>(indptr.data_ptr()),
+          static_cast<int32_t *>(offsets.data_ptr()), batch_size, num_qo_heads,
+          num_kv_heads, head_dim, rope_scale, rope_theta, curr_stream);
 
-    TORCH_CHECK(status == cudaSuccess,
-                "qkq_apply_rotary_in_place failed with error code ",
-                cudaGetErrorString(status));
-    return true;
-  });
+      TORCH_CHECK(status == cudaSuccess,
+                  "qkq_apply_rotary_in_place failed with error code ",
+                  cudaGetErrorString(status));
+      return true;
+    });
+  }
 }

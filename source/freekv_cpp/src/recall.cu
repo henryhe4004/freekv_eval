@@ -28,8 +28,8 @@ void recall_impl(
 		int64_t n_groups,
 		int64_t gs,
 		int64_t nw,
-		torch::Tensor recall_buf
-)
+	torch::Tensor recall_buf
+	)
 {
 	CHECK_INPUT(kvc_buffer_gpu);
 	CHECK_CONTIGUOUS(cpu_buffer_pinned);
@@ -76,8 +76,10 @@ void recall_impl(
     eids_acc.emplace(eids_cpu.accessor<int32_t, 3>());
   }
 
-	for (int64_t i = 0; i < batch_size; ++i) {
-		for (int64_t j = 0; j < n_groups; ++j) {
+  {
+    ScopedNvtxRange range_enqueue("decode.transfer.enqueue");
+	  for (int64_t i = 0; i < batch_size; ++i) {
+		  for (int64_t j = 0; j < n_groups; ++j) {
 			const int32_t nr = rids_acc[i][j][0];
 			if (nr <= 0) {
 				continue;
@@ -204,10 +206,13 @@ void recall_impl(
 			}
       if constexpr (impl == RecallImplementation::CUDA_CPY_ASYNC && cpu_layout == QKVLayout::kHND) {
         if (gs == 1) {
-          cudaError_t err = cudaStreamSynchronize(curr_stream);
-          TORCH_CHECK(err == cudaSuccess, 
-            "streamSync failed in inner loop (i=", i, ", j=", j,
-            cudaGetErrorString(err));
+          {
+            ScopedNvtxRange range_inner_sync("decode.transfer.inner_sync");
+            cudaError_t err = cudaStreamSynchronize(curr_stream);
+            TORCH_CHECK(err == cudaSuccess, 
+              "streamSync failed in inner loop (i=", i, ", j=", j,
+              cudaGetErrorString(err));
+          }
           const auto eids_gpu_ij = eids_gpu[i][j].slice(0, e_indices_start, e_indices_end);
           CHECK_INPUT(eids_gpu_ij);
 
@@ -240,10 +245,14 @@ void recall_impl(
           TORCH_CHECK(false, "not needed yet")
         }
       }
-		}
-	}
-	cudaError_t err = cudaStreamSynchronize(curr_stream);
-  TORCH_CHECK(err == cudaSuccess, "final stream sync fail", cudaGetErrorString(err));
+		  }
+	  }
+  }
+  {
+    ScopedNvtxRange range_sync("decode.transfer.sync");
+	  cudaError_t err = cudaStreamSynchronize(curr_stream);
+    TORCH_CHECK(err == cudaSuccess, "final stream sync fail", cudaGetErrorString(err));
+  }
 }
 
 void recall_cuda_cpy_cpuhnd_1buf(
@@ -283,8 +292,10 @@ void recall_cuda_cpy_cpuhnd_1buf(
 	const int64_t eids_len_total = eids_gpu.size(2);
 	const int64_t e_indices_end = eids_len_total - nw;
 
-	for (int64_t i = 0; i < batch_size; ++i) {
-		for (int64_t j = 0; j < n_groups; ++j) {
+  {
+    ScopedNvtxRange range_enqueue("decode.transfer.enqueue");
+	  for (int64_t i = 0; i < batch_size; ++i) {
+		  for (int64_t j = 0; j < n_groups; ++j) {
 			const int32_t nr = rids_acc[i][j][0];
 			if (nr <= 0) {
 				continue;
@@ -307,10 +318,13 @@ void recall_cuda_cpy_cpuhnd_1buf(
                           stride_rbuf_page * elem_size, cudaMemcpyHostToDevice, curr_stream);
         });
       }
-      cudaError_t err = cudaStreamSynchronize(curr_stream);
-      TORCH_CHECK(err == cudaSuccess, 
-        "streamSync failed in inner loop (i=", i, ", j=", j,
-        cudaGetErrorString(err));
+      {
+        ScopedNvtxRange range_inner_sync("decode.transfer.inner_sync");
+        cudaError_t err = cudaStreamSynchronize(curr_stream);
+        TORCH_CHECK(err == cudaSuccess, 
+          "streamSync failed in inner loop (i=", i, ", j=", j,
+          cudaGetErrorString(err));
+      }
       if (gs == 1) {
         const auto eids_gpu_ij = eids_gpu[i][j].slice(0, e_indices_start, e_indices_end);
         CHECK_INPUT(eids_gpu_ij);
@@ -344,10 +358,14 @@ void recall_cuda_cpy_cpuhnd_1buf(
       else {
         TORCH_CHECK(false, "not needed yet")
       }
-		}
-	}
-  cudaError_t err = cudaStreamSynchronize(curr_stream);
-  TORCH_CHECK(err == cudaSuccess, "final stream sync fail", cudaGetErrorString(err));
+		  }
+	  }
+  }
+  {
+    ScopedNvtxRange range_sync("decode.transfer.sync");
+    cudaError_t err = cudaStreamSynchronize(curr_stream);
+    TORCH_CHECK(err == cudaSuccess, "final stream sync fail", cudaGetErrorString(err));
+  }
 }
 
 void recall_cuda_knl(

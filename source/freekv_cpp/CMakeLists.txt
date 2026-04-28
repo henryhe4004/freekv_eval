@@ -37,6 +37,12 @@ include(rapids-find)
 
 rapids_cpm_init()
 set(LOCAL_RAFT_CPP_SOURCE_DIR ${CMAKE_SOURCE_DIR}/../../3rdparty/raft/cpp)
+# This extension only needs RAFT libraries; disable RAFT test/bench targets
+# to reduce configure/build time and avoid noisy toolchain warnings.
+set(BUILD_TESTS OFF CACHE BOOL "Build raft unit-tests" FORCE)
+set(BUILD_PRIMS_BENCH OFF CACHE BOOL "Build raft C++ benchmark tests" FORCE)
+set(BUILD_ANN_BENCH OFF CACHE BOOL "Build raft ann benchmarks" FORCE)
+set(BUILD_CAGRA_HNSWLIB OFF CACHE BOOL "Build CAGRA+hnswlib interface" FORCE)
 add_subdirectory(${LOCAL_RAFT_CPP_SOURCE_DIR} ${CMAKE_BINARY_DIR}/raft_external)
 # include(${CMAKE_SOURCE_DIR}/../../3rdparty/raft/cpp/template/cmake/thirdparty/get_raft.cmake)
            

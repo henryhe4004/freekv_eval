@@ -1,3 +1,5 @@
+import importlib.util
+
 from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 from freekv import adapter
 import torch
@@ -123,11 +125,12 @@ def load_model_and_tokenizer(path):
     eos_token_ids = generation_config.eos_token_id
     if not isinstance(eos_token_ids, list):
         eos_token_ids = [eos_token_ids]
-    model = (
-        AutoModelForCausalLM
-        .from_pretrained(path, torch_dtype=dtype, device_map=dev)
-        .eval()
-    )
+    model_kwargs = {"dtype": dtype}
+    if importlib.util.find_spec("accelerate") is not None:
+        model_kwargs["device_map"] = dev
+        model = AutoModelForCausalLM.from_pretrained(path, **model_kwargs).eval()
+    else:
+        model = AutoModelForCausalLM.from_pretrained(path, **model_kwargs).to(dev).eval()
     page_size = args.page_size
     token_budgets = args.budget
     page_budgets = token_budgets // page_size

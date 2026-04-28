@@ -29,6 +29,7 @@ void BatchDecodeWithPagedKVCachePyTorchWrapper::BeginForward(
   CHECK(!is_float8_tensor(empty_q_data));
 
   {
+    ScopedNvtxRange range("decode.setup.begin_forward");
     DISPATCH_PYTORCH_DTYPE_TO_CTYPE(empty_q_data.scalar_type(), q_type, [&] {
       return DISPATCH_PYTORCH_DTYPE_TO_CTYPE_COMBINED_FP8(
           empty_kv_data.scalar_type(), kv_type, [&] {
@@ -57,7 +58,10 @@ void BatchDecodeWithPagedKVCachePyTorchWrapper::BeginForward(
   }
 }
 
-void BatchDecodeWithPagedKVCachePyTorchWrapper::EndForward() { handler_->EndForward(); }
+void BatchDecodeWithPagedKVCachePyTorchWrapper::EndForward() {
+  ScopedNvtxRange range("decode.setup.end_forward");
+  handler_->EndForward();
+}
 
 void BatchDecodeWithPagedKVCachePyTorchWrapper::UpdatePageLockedBufferSize(
     unsigned int max_workspace_size_in_bytes) {
@@ -95,6 +99,9 @@ cudaError_t BatchDecodeWithPagedKVCacheWrapperDispatched(
                "BatchDecodeWithPagedKVCacheWrapper()";
     throw std::runtime_error(err_msg.str());
   }
+
+  const bool has_merge = (tmp_v != nullptr);
+  ScopedNvtxRange range(has_merge ? "decode.merge.launch" : "decode.attention.launch");
 
   return BatchDecodeWithPagedKVCacheDispatched<HEAD_DIM, PAGE_STORAGE, LOGITS_POST_HOOK, KV_LAYOUT,
                                                POS_ENCODING_MODE, DTypeQ, DTypeKV, DTypeOut,
@@ -155,6 +162,7 @@ std::vector<torch::Tensor> BatchDecodeWithPagedKVCachePyTorchWrapper::Forward(
 
   CHECK(!is_float8_tensor(q));
   {
+    ScopedNvtxRange range("decode.compute.launch");
     DISPATCH_PYTORCH_DTYPE_TO_CTYPE(q.scalar_type(), q_type, [&] {
       return DISPATCH_PYTORCH_DTYPE_TO_CTYPE_COMBINED_FP8(
           paged_kv_data.scalar_type(), kv_type, [&] {

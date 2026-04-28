@@ -220,14 +220,39 @@ class KvCache:
 
     def _prefill_alloc_n_pages(self, n, alloc_page=None):
         alloc_page = alloc_page or self.pool.alloc_page
-        self.c2p = torch.tensor(
+        if n <= 0:
+            return
+
+        new_pages = torch.tensor(
             [alloc_page() for _ in range(self.batch_size * n)], **self._i32
         ).reshape(self.batch_size, n)
+        if self.c2p.numel() == 0:
+            self.c2p = new_pages
+        else:
+            self.c2p = utils.cat(self.c2p, new_pages, dim=-1)
+
         if self.budget is not None:
-            self.cc2gp = self.c2p.clone()
-            if n <= self.budget:
-                self.gc2cc = torch.tensor(
-                    [list(range(n))] * self.batch_size, **self._i32
+            old_cc2gp = self.cc2gp
+            if old_cc2gp.ndim == 3:
+                old_cc2gp = old_cc2gp[:, 0, :]
+            self.cc2gp = (
+                new_pages.clone()
+                if old_cc2gp.numel() == 0
+                else utils.cat(old_cc2gp, new_pages.clone(), dim=-1)
+            )
+            if self.n_pages <= self.budget:
+                start_idx = self.n_pages - n
+                new_gc2cc = torch.arange(
+                    start_idx, self.n_pages, **self._i32
+                )
+                new_gc2cc = new_gc2cc.unsqueeze(0).expand(self.batch_size, -1)
+                old_gc2cc = self.gc2cc
+                if old_gc2cc.ndim == 3:
+                    old_gc2cc = old_gc2cc[:, 0, :]
+                self.gc2cc = (
+                    new_gc2cc.clone()
+                    if old_gc2cc.numel() == 0
+                    else utils.cat(old_gc2cc, new_gc2cc, dim=-1)
                 )
 
     def prefill_alloc_n_tokens(self, n, alloc_page=None):
