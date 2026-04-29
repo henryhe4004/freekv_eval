@@ -92,14 +92,12 @@ def yaml_cfg_to_runtime(raw_cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_method_cfg(config_file: str | None, topk_override: float | None) -> dict[str, Any]:
-    if not config_file:
-        return {}
-
-    raw_cfg = load_config_file(config_file)
-    if not isinstance(raw_cfg, dict):
-        raise ValueError(f"config_file={config_file} should contain a mapping object.")
-
-    cfg = yaml_cfg_to_runtime(raw_cfg)
+    cfg: dict[str, Any] = {}
+    if config_file:
+        raw_cfg = load_config_file(config_file)
+        if not isinstance(raw_cfg, dict):
+            raise ValueError(f"config_file={config_file} should contain a mapping object.")
+        cfg = yaml_cfg_to_runtime(raw_cfg)
     if topk_override is not None:
         cfg["topk"] = topk_override
     return cfg

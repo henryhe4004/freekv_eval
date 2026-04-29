@@ -8,6 +8,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -63,6 +64,30 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=2,
         help="Retry count for a failed child run of a single warmup/epoch iteration.",
+    )
+    parser.add_argument(
+        "--post-write-exit-timeout-s",
+        type=float,
+        default=20.0,
+        help=(
+            "If child has already written a valid result JSON but does not exit within this "
+            "many seconds, force-terminate child and continue with the written result."
+        ),
+    )
+    parser.add_argument(
+        "--child-timeout-s",
+        type=float,
+        default=0.0,
+        help=(
+            "Hard timeout per child run. 0 disables. If timeout is hit and no valid result JSON "
+            "exists, the attempt fails and can be retried."
+        ),
+    )
+    parser.add_argument(
+        "--child-poll-interval-s",
+        type=float,
+        default=0.2,
+        help="Polling interval when supervising child process.",
     )
     return parser.parse_args()
 
@@ -141,24 +166,120 @@ def run_child(
     phase_idx: int,
     phase_total: int,
     max_retries: int,
+    post_write_exit_timeout_s: float,
+    child_timeout_s: float,
+    child_poll_interval_s: float,
 ) -> dict:
+    def try_read_result() -> dict | None:
+        if not result_path.exists():
+            return None
+        try:
+            return json.loads(result_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+
+    def terminate_child(proc: subprocess.Popen) -> None:
+        if proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        proc.kill()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            pass
+
     for attempt in range(max_retries + 1):
         if attempt > 0:
             log(
                 f"[RETRY] phase={phase} iter={phase_idx}/{phase_total} attempt={attempt + 1}/{max_retries + 1}"
             )
         try:
-            subprocess.run(cmd, check=True, env=env)
-            return json.loads(result_path.read_text(encoding="utf-8"))
-        except subprocess.CalledProcessError as exc:
+            result_path.parent.mkdir(parents=True, exist_ok=True)
+            result_path.unlink(missing_ok=True)
+
+            proc = subprocess.Popen(cmd, env=env)
+            start_ts = time.monotonic()
+            result_ready_ts: float | None = None
+            cached_result: dict | None = None
+
+            while True:
+                now = time.monotonic()
+
+                parsed = try_read_result()
+                if parsed is not None:
+                    cached_result = parsed
+                    if result_ready_ts is None:
+                        result_ready_ts = now
+
+                rc = proc.poll()
+                if rc is not None:
+                    if rc == 0:
+                        if cached_result is not None:
+                            return cached_result
+                        parsed_on_exit = try_read_result()
+                        if parsed_on_exit is not None:
+                            return parsed_on_exit
+                        raise RuntimeError(
+                            f"Child exited successfully but result json missing/invalid: {result_path}"
+                        )
+
+                    if cached_result is not None:
+                        log(
+                            f"[WARN] child exited non-zero after writing result for "
+                            f"phase={phase} iter={phase_idx}/{phase_total}; "
+                            f"returncode={rc}. Using written result."
+                        )
+                        return cached_result
+                    raise subprocess.CalledProcessError(rc, cmd)
+
+                if (
+                    cached_result is not None
+                    and result_ready_ts is not None
+                    and post_write_exit_timeout_s > 0.0
+                    and now - result_ready_ts >= post_write_exit_timeout_s
+                ):
+                    log(
+                        f"[WARN] child did not exit {post_write_exit_timeout_s:.1f}s after "
+                        f"writing result for phase={phase} iter={phase_idx}/{phase_total}. "
+                        "Force-terminating child and continuing."
+                    )
+                    terminate_child(proc)
+                    return cached_result
+
+                if child_timeout_s > 0.0 and now - start_ts >= child_timeout_s:
+                    terminate_child(proc)
+                    if cached_result is not None:
+                        log(
+                            f"[WARN] child hit timeout ({child_timeout_s:.1f}s) after writing "
+                            f"result for phase={phase} iter={phase_idx}/{phase_total}. "
+                            "Using written result."
+                        )
+                        return cached_result
+                    raise TimeoutError(
+                        f"Child timeout for phase={phase} iter={phase_idx}/{phase_total}: "
+                        f"exceeded {child_timeout_s:.1f}s"
+                    )
+
+                time.sleep(child_poll_interval_s)
+
+        except (subprocess.CalledProcessError, TimeoutError, RuntimeError) as exc:
             if attempt >= max_retries:
                 raise RuntimeError(
                     f"Child benchmark failed for phase={phase} iter={phase_idx}/{phase_total} "
                     f"after {max_retries + 1} attempt(s)."
                 ) from exc
+            if isinstance(exc, subprocess.CalledProcessError):
+                detail = f"returncode={exc.returncode}"
+            else:
+                detail = str(exc)
             log(
                 f"[WARN] child run failed for phase={phase} iter={phase_idx}/{phase_total}; "
-                f"will retry. returncode={exc.returncode}"
+                f"will retry. {detail}"
             )
     raise AssertionError("unreachable")
 
@@ -288,6 +409,16 @@ def main() -> int:
         raise ValueError(f"warmup must be >= 0, got {args.warmup}.")
     if args.max_retries < 0:
         raise ValueError(f"max_retries must be >= 0, got {args.max_retries}.")
+    if args.post_write_exit_timeout_s < 0:
+        raise ValueError(
+            f"post_write_exit_timeout_s must be >= 0, got {args.post_write_exit_timeout_s}."
+        )
+    if args.child_timeout_s < 0:
+        raise ValueError(f"child_timeout_s must be >= 0, got {args.child_timeout_s}.")
+    if args.child_poll_interval_s <= 0:
+        raise ValueError(
+            f"child_poll_interval_s must be > 0, got {args.child_poll_interval_s}."
+        )
 
     env = os.environ.copy()
     if args.cuda_visible_devices is not None:
@@ -319,6 +450,9 @@ def main() -> int:
                 phase_idx=phase_idx,
                 phase_total=phase_total,
                 max_retries=args.max_retries,
+                post_write_exit_timeout_s=float(args.post_write_exit_timeout_s),
+                child_timeout_s=float(args.child_timeout_s),
+                child_poll_interval_s=float(args.child_poll_interval_s),
             )
             if phase == "epoch":
                 epoch_results.append(result)

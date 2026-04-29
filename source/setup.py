@@ -19,6 +19,8 @@ class CMakeBuild(build_ext):
             self.build_extension(ext)
 
     def build_extension(self, ext):
+        # Avoid compiling for all visible architectures when unset.
+        os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "9.0")
         extdir = os.path.abspath(os.path.dirname(self.get_ext_fullpath(ext.name)))
         cmake_args = [
             f"-DCMAKE_PREFIX_PATH={torch.utils.cmake_prefix_path}",

@@ -4,10 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 #模型路径
-MODEL="${MODEL:-/jhe/Llama-3-8B-Instruct-Gradient-1048k}"
+MODEL="${MODEL:-/data3/llama3}"
 MODEL_TAG="${MODEL_TAG:-llama3-8b-gradient-1048k}"
 #数据路径
-DATA_ROOT="${DATA_ROOT:-/jhe/dataset/ruler}"
+DATA_ROOT="${DATA_ROOT:-/jhe/freekv_eval/ruler}"
 DATASET_STEM="${DATASET_STEM:-Llama-3-8B-Instruct-Gradient-1048k}"
 RULER_TASK="${RULER_TASK:-niah_single_1}"
 
@@ -17,7 +17,7 @@ BSZ="${BSZ:-1}"
 TOPK="${TOPK:-0.10}"
 DECODE_STEPS="${DECODE_STEPS:-50}"
 WARMUP="${WARMUP:-1}"
-EPOCH="${EPOCH:-3}"
+EPOCH="${EPOCH:-1}"
 CPUSET="${CPUSET:-}"
 MONITOR_CPUSET="${MONITOR_CPUSET:-${CPUSET}}"
 CUDA_DEVICE="${CUDA_DEVICE:-0}"

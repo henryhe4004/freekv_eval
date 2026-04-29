@@ -26,9 +26,24 @@ import os
 FORCE_CORR_RATE = os.getenv("FORCE_CORR_RATE")
 if FORCE_CORR_RATE is not None:
     rate = float(FORCE_CORR_RATE)
-    MAX_BATCH, MAX_KV_HEAD = 16, 8
-    rate_tensor = torch.full((MAX_BATCH, MAX_KV_HEAD), rate, device='cuda')
-    _force_to_corr = torch.bernoulli(rate_tensor).bool()
+    _force_to_corr = None
+else:
+    rate = None
+    _force_to_corr = None
+
+
+def _ensure_force_to_corr(bsz: int, num_kv_heads: int, device: torch.device) -> torch.Tensor:
+    global _force_to_corr
+    assert FORCE_CORR_RATE is not None and rate is not None
+    if (
+        _force_to_corr is None
+        or _force_to_corr.size(0) < bsz
+        or _force_to_corr.size(1) < num_kv_heads
+        or _force_to_corr.device != device
+    ):
+        rate_tensor = torch.full((bsz, num_kv_heads), rate, device=device)
+        _force_to_corr = torch.bernoulli(rate_tensor).bool()
+    return _force_to_corr[:bsz, :num_kv_heads]
 
 NO_SPEC_RET_LAYER_SET = set()
 no_spec_ret_layer_env = os.getenv("NO_SPEC_RET_LAYER")
@@ -230,7 +245,9 @@ def _freekv_attn_forward(
                         if state.corr is not None and state.last_step_q[cur_id] is not None:
                             with _nvtx_range(f"{attn_label}.corr_cosine"):
                                 if FORCE_CORR_RATE is not None:
-                                    to_corr_src = _force_to_corr[:bsz, :num_kv_heads]
+                                    to_corr_src = _ensure_force_to_corr(
+                                        bsz, num_kv_heads, query_states.device
+                                    )
                                     to_corr_gpu = state.to_corr_gpu[:bsz]
                                     to_corr_gpu.copy_(to_corr_src, non_blocking=False)
                                     state.need_corr_gpu.copy_(torch.any(to_corr_gpu))

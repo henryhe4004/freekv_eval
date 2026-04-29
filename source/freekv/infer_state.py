@@ -260,6 +260,18 @@ class InferState:
         self._active_decode_transfer_step: dict | None = None
         self._decode_step_index = 0
         self._pending_async_recall_stats: list[dict | None] = [None] * self.n_layers
+
+    def _ensure_corr_capacity(self, bsz: int) -> None:
+        if bsz <= self.corr_max_batch:
+            return
+        new_cap = max(int(bsz), int(self.corr_max_batch) * 2)
+        self.to_corr_gpu = torch.empty((new_cap, self.n_kv_heads), **self._bool)
+        self.to_corr_cpu_pinned = torch.empty(
+            (new_cap, self.n_kv_heads), pin_memory=True, **self._cpu_bool
+        )
+        if self.corr_impl == "managed_cuda":
+            self.to_corr_managed = kernels.alloc_managed_bool(new_cap, self.n_kv_heads)
+        self.corr_max_batch = new_cap
     
     def _shutdown_cpp_pool(self):
         if not getattr(self, "_cpp_pool_initialized", False):
@@ -861,6 +873,7 @@ class InferState:
             handler.end_forward()
 
     def begin_forward(self, bsz, q_len):
+        self._ensure_corr_capacity(bsz)
         if q_len > 1:
             self._prepare_prefill(bsz, q_len)
             self.mode = "prefill"

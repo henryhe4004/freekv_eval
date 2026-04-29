@@ -7,7 +7,7 @@ BASE_SCRIPT="${BASE_SCRIPT:-${SCRIPT_DIR}/run_n2n_llama3_freekv_seqlen.sh}"
 SEQ_LIST_FIXED="${SEQ_LIST_FIXED:-8}"
 BSZ_LIST="${BSZ_LIST:-1 2 4 8 16 32 64}"
 #数据集
-DATA_ROOT="${DATA_ROOT:-/jhe/dataset/ruler}"
+DATA_ROOT="${DATA_ROOT:-/jhe/freekv_eval/ruler}"
 RULER_TASK="${RULER_TASK:-niah_single_1}"
 
 if [[ ! -f "${BASE_SCRIPT}" ]]; then

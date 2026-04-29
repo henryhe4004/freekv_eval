@@ -3,9 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-MODEL="${MODEL:-qwen-2.5-chat-14b}"
+MODEL="${MODEL:-/jhe/freekv_eval/qwen_model}"
 MODEL_TAG="${MODEL_TAG:-qwen2.5-14b-1m}"
-DATA_ROOT="${DATA_ROOT:-/jhe/dataset/ruler}"
+DATA_ROOT="${DATA_ROOT:-/jhe/freekv_eval/ruler}"
 DATASET_STEM="${DATASET_STEM:-Qwen2.5-7B-Instruct-1M}"
 RULER_TASK="${RULER_TASK:-cwe}"
 
