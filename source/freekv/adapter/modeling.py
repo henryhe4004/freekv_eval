@@ -212,6 +212,9 @@ def _freekv_attn_forward(
             if q_len > 1:
                 if budget is not None:
                     with torch.cuda.stream(state.prefill_backup_stream):
+                        # `kvc.c2p` and KV pages are produced on `compute_stream`.
+                        # Make backup stream wait to avoid reading uninitialized page ids.
+                        state.prefill_backup_stream.wait_stream(state.compute_stream)
                         with _nvtx_range(f"{attn_label}.prefill_backup_pages"):
                             state.prefill_backup_pages(cur_id)
                         evt = torch.cuda.Event()

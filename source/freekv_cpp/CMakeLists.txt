@@ -28,15 +28,31 @@ PROPERTIES CXX_STANDARD                        17
            POSITION_INDEPENDENT_CODE           ON
            INTERFACE_POSITION_INDEPENDENT_CODE ON)
 
-include(${CMAKE_SOURCE_DIR}/../../3rdparty/raft/cpp/template/cmake/thirdparty/fetch_rapids.cmake)
-include(rapids-cmake)
-include(rapids-cpm)
-include(rapids-cuda)
-include(rapids-export)
-include(rapids-find)
+set(LOCAL_RAFT_ROOT ${CMAKE_SOURCE_DIR}/../../3rdparty/raft)
+set(LOCAL_RAFT_CPP_SOURCE_DIR ${LOCAL_RAFT_ROOT}/cpp)
+set(LOCAL_RAFT_LEGACY_FETCH_RAPIDS
+    ${LOCAL_RAFT_CPP_SOURCE_DIR}/template/cmake/thirdparty/fetch_rapids.cmake)
 
-rapids_cpm_init()
-set(LOCAL_RAFT_CPP_SOURCE_DIR ${CMAKE_SOURCE_DIR}/../../3rdparty/raft/cpp)
+# RAFT changed its CMake bootstrap layout across versions.
+# - Old layout: cpp/template/cmake/thirdparty/fetch_rapids.cmake
+# - New layout: raft/cmake/rapids_config.cmake (handled inside raft/cpp/CMakeLists.txt)
+if(EXISTS ${LOCAL_RAFT_LEGACY_FETCH_RAPIDS})
+  include(${LOCAL_RAFT_LEGACY_FETCH_RAPIDS})
+  include(rapids-cmake)
+  include(rapids-cpm)
+  include(rapids-cuda)
+  include(rapids-export)
+  include(rapids-find)
+  rapids_cpm_init()
+elseif(EXISTS ${LOCAL_RAFT_ROOT}/cmake/rapids_config.cmake)
+  message(STATUS "Detected new RAFT CMake layout; using bootstrap from raft/cpp/CMakeLists.txt")
+else()
+  message(FATAL_ERROR
+    "Unsupported RAFT layout under ${LOCAL_RAFT_ROOT}. "
+    "Expected either ${LOCAL_RAFT_LEGACY_FETCH_RAPIDS} (legacy) or "
+    "${LOCAL_RAFT_ROOT}/cmake/rapids_config.cmake (new).")
+endif()
+
 # This extension only needs RAFT libraries; disable RAFT test/bench targets
 # to reduce configure/build time and avoid noisy toolchain warnings.
 set(BUILD_TESTS OFF CACHE BOOL "Build raft unit-tests" FORCE)

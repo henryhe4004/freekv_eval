@@ -32,7 +32,7 @@ __device__ inline void radix_topk_one_block_kernel_helper(
     const IdxT *in_idx_buf;
     T *out_buf;
     IdxT *out_idx_buf;
-    set_buf_pointers(in, in_idx, bufs, buf_len, pass, in_buf, in_idx_buf,
+    set_buf_pointers(in, in_idx, reinterpret_cast<uintptr_t>(bufs), buf_len, pass, in_buf, in_idx_buf,
                      out_buf, out_idx_buf);
 
     const IdxT current_len = counter.len;
