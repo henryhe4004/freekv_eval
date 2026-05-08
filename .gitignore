@@ -301,3 +301,5 @@ accuracy/tmp_eval2/
 accuracy/sweeps/
 accuracy/preds_shards/
 accuracy/preds_nway/
+llama-throughput-logs-freekv-memory-0.80-page32-nsys1-new/
+qwen-throughput-logs-freekv-memory-0.80-page32-nsys1-new/

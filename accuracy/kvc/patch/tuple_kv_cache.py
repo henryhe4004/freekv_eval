@@ -442,17 +442,21 @@ def old_llama_model_forward(
 
         past_key_value = past_key_values[idx] if past_key_values is not None else None
 
-        layer_outputs = decoder_layer(
-            hidden_states,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            indptr=indptr,
-            past_key_value=past_key_value,
-            output_attentions=output_attentions,
-            use_cache=use_cache,
-            padding_mask=padding_mask,
-            position_embeddings=position_embeddings,
-        )
+        torch.cuda.nvtx.range_push(f"decode_layer_{idx}")
+        try:
+            layer_outputs = decoder_layer(
+                hidden_states,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                indptr=indptr,
+                past_key_value=past_key_value,
+                output_attentions=output_attentions,
+                use_cache=use_cache,
+                padding_mask=padding_mask,
+                position_embeddings=position_embeddings,
+            )
+        finally:
+            torch.cuda.nvtx.range_pop()
 
         hidden_states = layer_outputs[0]
 

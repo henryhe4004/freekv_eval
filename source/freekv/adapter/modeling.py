@@ -160,7 +160,6 @@ def _freekv_attn_forward(
     hidden_size = getattr(self, "hidden_size", self.config.hidden_size)
     stage = "decode" if q_len == 1 else "prefill"
     attn_label = f"{stage}.{_module_nvtx_name(self, f'layer_{cur_id}.self_attn')}"
-
     with torch.cuda.stream(state.compute_stream):
         with _nvtx_range(attn_label):
             if cur_id == 0:
@@ -379,6 +378,26 @@ def _make_mlp_forward(mod, original_fwd, infer_state: InferState):
     )
 
 
+def _make_decoder_layer_forward(mod, original_fwd, infer_state: InferState):
+    def _wrapped(*args, **kwargs):
+        stage = _infer_stage_from_tensor(_first_tensor_arg(args, kwargs))
+        layer_idx = getattr(mod, "layer_idx", None)
+        if layer_idx is None:
+            label = f"{stage}.{_module_nvtx_name(mod, mod.__class__.__name__)}"
+        elif stage == "decode":
+            label = f"decode_layer_{layer_idx}"
+        elif stage == "prefill":
+            label = f"prefill_layer_{layer_idx}"
+        else:
+            label = f"{stage}_layer_{layer_idx}"
+
+        with torch.cuda.stream(infer_state.compute_stream):
+            with _nvtx_range(label):
+                return original_fwd(*args, **kwargs)
+
+    return _wrapped
+
+
 def _make_streamed_module_forward(mod, original_fwd, infer_state: InferState):
     return lambda *args, **kwargs: _module_forward_streamed(
         mod, original_fwd, infer_state, *args, **kwargs
@@ -428,7 +447,10 @@ def enable_offload(
     for name, mod in self.named_modules():
         mod._freekv_nvtx_name = name or mod.__class__.__name__
         mod_cls = str(mod.__class__)
-        if "Attention" in mod_cls:
+        if "DecoderLayer" in mod_cls:
+            _old_forward = mod.forward
+            mod.forward = _make_decoder_layer_forward(mod, _old_forward, infer_state)
+        elif "Attention" in mod_cls:
             mod.forward = _make_attention_forward(mod, infer_state)
         elif "RMSNorm" in mod_cls:
             mod.forward = _make_rms_norm_forward(mod, infer_state)

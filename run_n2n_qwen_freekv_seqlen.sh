@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-MODEL="${MODEL:-/jhe/freekv_eval/qwen_model}"
+MODEL="${MODEL:-/jhe/freekv_eval_copy/qwen_model}"
 MODEL_TAG="${MODEL_TAG:-qwen2.5-14b-1m}"
 DATA_ROOT="${DATA_ROOT:-/jhe/freekv_eval/ruler}"
 DATASET_STEM="${DATASET_STEM:-Qwen2.5-7B-Instruct-1M}"
@@ -18,7 +18,7 @@ WARMUP="${WARMUP:-1}"
 EPOCH="${EPOCH:-3}"
 CPUSET="${CPUSET:-}"
 MONITOR_CPUSET="${MONITOR_CPUSET:-${CPUSET}}"
-CUDA_DEVICE="${CUDA_DEVICE:-0}"
+CUDA_DEVICE="${CUDA_DEVICE:-2}"
 PAGE_SIZE="${PAGE_SIZE:-32}"
 CPU_LAYOUT="${CPU_LAYOUT:-HND}"
 RECALL_IMPL="${RECALL_IMPL:-cuda_cpy}"
@@ -37,9 +37,58 @@ EXPORT_TRANSFER_CSV="${EXPORT_TRANSFER_CSV:-0}"
 CORR="${CORR:-0.80}"
 EXPORT_THROUGHPUT_SUMMARY="${EXPORT_THROUGHPUT_SUMMARY:-1}"
 
-LOG_DIR="${LOG_DIR:-${SCRIPT_DIR}/qwen-throughput-logs-freekv-memory-${CORR}-page${PAGE_SIZE}}"
+# 为1是开nsys，为0是不开nsys
+NSYS_PROFILE="${NSYS_PROFILE:-1}"
+NSYS_BIN="${NSYS_BIN:-}"
+NSYS_TRACE="${NSYS_TRACE:-cuda,nvtx,osrt,cublas,cudnn}"
+NSYS_EXPORT="${NSYS_EXPORT:-sqlite}"
+NSYS_SAMPLE="${NSYS_SAMPLE:-none}"
+NSYS_CPUCTXSW="${NSYS_CPUCTXSW:-none}"
+NSYS_CUDA_TRACE_SCOPE="${NSYS_CUDA_TRACE_SCOPE:-process-tree}"
+NSYS_FORCE_OVERWRITE="${NSYS_FORCE_OVERWRITE:-true}"
+NSYS_EXTRA_ARGS="${NSYS_EXTRA_ARGS:-}"
+
+LOG_DIR="${LOG_DIR:-${SCRIPT_DIR}/qwen-throughput-logs-freekv-memory-${CORR}-page${PAGE_SIZE}-nsys${NSYS_PROFILE}-new}"
 THROUGHPUT_SUMMARY_CSV="${THROUGHPUT_SUMMARY_CSV:-${LOG_DIR}/throughput_summary.csv}"
 SYNTHETIC_DATA_DIR="${SYNTHETIC_DATA_DIR:-${LOG_DIR}/synthetic_data}"
+NSYS_OUTPUT_DIR="${NSYS_OUTPUT_DIR:-${LOG_DIR}/nsys}"
+
+is_truthy() {
+  case "${1:-}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_nsys_bin() {
+  if [[ -n "${NSYS_BIN}" ]]; then
+    if [[ -x "${NSYS_BIN}" ]]; then
+      echo "${NSYS_BIN}"
+      return 0
+    fi
+    echo "[ERROR] NSYS_BIN is set but not executable: ${NSYS_BIN}" >&2
+    return 1
+  fi
+
+  if command -v nsys >/dev/null 2>&1; then
+    command -v nsys
+    return 0
+  fi
+
+  local candidate
+  for candidate in \
+    /opt/nvidia/nsight-systems/*/bin/nsys \
+    /opt/nvidia/nsight-systems/*/target-linux-x64/nsys \
+    /usr/local/cuda/bin/nsys; do
+    if [[ -x "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  done
+
+  echo "[ERROR] nsys not found. Set NSYS_BIN=/path/to/nsys or add nsys to PATH." >&2
+  return 1
+}
 
 start_gpu_mem_monitor() {
   local gpu_ids_csv="$1"
@@ -373,6 +422,12 @@ resolve_data_file() {
 
 mkdir -p "${LOG_DIR}"
 SEQ_LIST="${SEQ_LIST//,/ }"
+RESOLVED_NSYS_BIN=""
+if is_truthy "${NSYS_PROFILE}"; then
+  RESOLVED_NSYS_BIN="$(resolve_nsys_bin)"
+  mkdir -p "${NSYS_OUTPUT_DIR}"
+  echo "[NSYS] enabled bin=${RESOLVED_NSYS_BIN} output_dir=${NSYS_OUTPUT_DIR} trace=${NSYS_TRACE} export=${NSYS_EXPORT}"
+fi
 
 for seq in ${SEQ_LIST}; do
   # Accept both:
@@ -435,6 +490,31 @@ for seq in ${SEQ_LIST}; do
     cmd+=(--record-transfer-stats)
   fi
 
+  run_cmd=("${cmd[@]}")
+  if is_truthy "${NSYS_PROFILE}"; then
+    nsys_output="${NSYS_OUTPUT_DIR}/${run_name}"
+    nsys_cmd=(
+      "${RESOLVED_NSYS_BIN}" profile
+      "--trace=${NSYS_TRACE}"
+      "--sample=${NSYS_SAMPLE}"
+      "--cpuctxsw=${NSYS_CPUCTXSW}"
+      "--cuda-trace-scope=${NSYS_CUDA_TRACE_SCOPE}"
+      "--force-overwrite=${NSYS_FORCE_OVERWRITE}"
+      "-o" "${nsys_output}"
+    )
+    if [[ -n "${NSYS_EXPORT}" ]]; then
+      nsys_cmd+=("--export=${NSYS_EXPORT}")
+    fi
+    if [[ -n "${NSYS_EXTRA_ARGS}" ]]; then
+      # Split extra nsys switches the same way a shell would split simple words.
+      read -r -a nsys_extra_args <<< "${NSYS_EXTRA_ARGS}"
+      nsys_cmd+=("${nsys_extra_args[@]}")
+    fi
+    nsys_cmd+=("${cmd[@]}")
+    run_cmd=("${nsys_cmd[@]}")
+    echo "[NSYS] ${run_name} -> ${nsys_output}.nsys-rep" | tee -a "${log_file}"
+  fi
+
   echo "[RUN] ${run_name}"
   env_cmd=()
   if [[ -n "${PYTORCH_ALLOC_CONF_VALUE}" ]]; then
@@ -448,9 +528,9 @@ for seq in ${SEQ_LIST}; do
 
     set +e
     if [[ -n "${CPUSET}" ]]; then
-      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" taskset -c "${CPUSET}" "${cmd[@]}" 2>&1 | tee "${log_file}"
+      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" taskset -c "${CPUSET}" "${run_cmd[@]}" 2>&1 | tee "${log_file}"
     else
-      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" "${cmd[@]}" 2>&1 | tee "${log_file}"
+      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" "${run_cmd[@]}" 2>&1 | tee "${log_file}"
     fi
     run_status=${PIPESTATUS[0]}
     set -e
@@ -470,9 +550,9 @@ for seq in ${SEQ_LIST}; do
       echo "[WARN] nvidia-smi not found; skip peak GPU memory monitor" | tee -a "${log_file}"
     fi
     if [[ -n "${CPUSET}" ]]; then
-      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" taskset -c "${CPUSET}" "${cmd[@]}" 2>&1 | tee "${log_file}"
+      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" taskset -c "${CPUSET}" "${run_cmd[@]}" 2>&1 | tee "${log_file}"
     else
-      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" "${cmd[@]}" 2>&1 | tee "${log_file}"
+      env "${env_cmd[@]}" CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}" "${run_cmd[@]}" 2>&1 | tee "${log_file}"
     fi
   fi
 
